@@ -1,0 +1,97 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+}
+
+/* Custom sleek dark scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0d1320;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #273249;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3a4a6b;
+}
+
+/* Highlight flash animation for changed registers / flags / RAM */
+@keyframes pulse-highlight {
+  0% {
+    box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.55);
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgba(34, 211, 238, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(34, 211, 238, 0);
+  }
+}
+
+.animate-reg-flash {
+  animation: pulse-highlight 0.65s ease-out;
+}
+
+/* Accessible native <dialog> slide-over drawer (Modern Web Guidance) */
+dialog.cheat-drawer {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: hidden;
+}
+
+dialog.cheat-drawer::backdrop {
+  background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.cheat-drawer[open] .cheat-drawer-sheet {
+    animation: drawer-slide-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+
+@keyframes drawer-slide-in {
+  from {
+    transform: translateX(100%);
+    opacity: 0.7;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+/* CodeMirror line highlight decorations */
+.cm-active-exec-line {
+  background-color: rgba(34, 211, 238, 0.16) !important;
+  box-shadow: inset 3px 0 0 #22d3ee;
+}
+
+.cm-error-line {
+  background-color: rgba(244, 63, 94, 0.16) !important;
+  box-shadow: inset 3px 0 0 #f43f5e;
+}

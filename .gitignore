@@ -1,0 +1,13 @@
+node_modules/
+dist/
+dist-ssr/
+*.tsbuildinfo
+*.local
+.env
+.env.*
+desktop.ini
+.DS_Store
+Thumbs.db
+# Ders materyalleri (repo boyutunu küçük ve temiz tutmak için)
+*.pdf
+*.pptx
