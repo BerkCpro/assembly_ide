@@ -10,7 +10,8 @@ CEN3005 (8086 Microprocessors) dersine sıfırdan hazırlanmak için geliştiril
   - Gerçek bit matematiğiyle `CF`, `ZF`, `SF`, `OF`, `PF` bayrakları.
   - `.model small` şablonu, **Full Segment Definition** (`SEGMENT`/`ENDS`/`ASSUME`/`END`), `DB/DW/DD/DQ/DT`, `DUP`, `EQU`, `ORG`, `EVEN`, `OFFSET`/`LEA`, `BYTE/WORD PTR`.
   - **Şablonsuz ve izole parça çalıştırma** desteği (yalnızca birkaç satır komut, sadece veri tanımları, sadece `PROC` veya `MACRO` bloğu).
-  - Gerçek DOS `INT 21h` (`09h`, `02h` — `AL = DL` bozulması simüle edilir, `4Ch`) ve sanal `IN`/`OUT` port tablosu.
+  - Gerçek DOS `INT 21h` çıktı ve **interaktif klavye/string girdisi** (`01h`, `07h/08h`, `0Ah`, `06h`, `0Bh`, `02h` — `AL = DL` bozulması simüle edilir, `09h`, `00h/4Ch`), `INT 20h`, `INT 10h (0Eh)` ve sanal `IN`/`OUT` port tablosu.
+  - Genişletilmiş 8086 komut seti: `NOT`, `SAL`/`SAR`/`ROL`/`ROR`/`RCL`/`RCR`, `CWD`, `CLC`/`STC`/`CMC`/`CLD`/`STD`, `PUSHF`/`POPF`/`LAHF`/`SAHF`, `PUSHA`/`POPA`, `LOOPE`/`LOOPNE`/`JCXZ`, `REP MOVSB/STOSB/LODSB/CMPSB/SCASB`, `XLAT`, `HLT`, `RET imm`.
   - Öğretici Türkçe hata mesajları (boyut uyuşmazlığı, eksik `RET`, `LOCAL` olmadan çift makro çağrısı, `NEG` değişken adı, eksik `$`, sonsuz döngü koruması).
 - **Minimalist IDE & Canlı Debugger:**
   - **CodeMirror 6** editörü (syntax highlighting, satır numaraları, aktif satır ve hata satırı vurgusu).
@@ -62,7 +63,7 @@ Tarayıcıda aç: `http://localhost:5173/`
 ### Test ve Derleme
 
 ```bash
-npm test       # Vitest birim ve müfredat testleri (7 dosya, 45 test)
+npm test       # Vitest birim ve müfredat testleri (8 dosya, 50 test)
 npm run build  # TypeScript kontrolü ve Vite production build
 ```
 

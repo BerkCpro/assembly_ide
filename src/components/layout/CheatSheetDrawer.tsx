@@ -120,6 +120,27 @@ export function CheatSheetDrawer({ open, onClose }: CheatSheetDrawerProps) {
                   </thead>
                   <tbody className="divide-y divide-slate-800 bg-[#0a101d]">
                     <tr>
+                      <td className="px-3 py-2 font-mono font-semibold text-amber-300">01h</td>
+                      <td className="px-3 py-2">Karakter oku (ekrana basarak)</td>
+                      <td className="px-3 py-2 text-slate-300">
+                        Sonuç <code className="text-cyan-300">AL</code> içine gelir (rakam için <code className="text-amber-300">-30h</code>)
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-3 py-2 font-mono font-semibold text-amber-300">07h / 08h</td>
+                      <td className="px-3 py-2">Karakter oku (gizli / echo yok)</td>
+                      <td className="px-3 py-2 text-slate-300">
+                        Ekrana yazmadan <code className="text-cyan-300">AL</code> içine alır
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-3 py-2 font-mono font-semibold text-amber-300">0Ah</td>
+                      <td className="px-3 py-2">String (satır) oku</td>
+                      <td className="px-3 py-2 text-slate-300">
+                        <code className="text-cyan-300">DX = offset buf</code> (<code className="text-slate-200">buf db 20, ?, 20 dup(?)</code> → <code className="text-emerald-300">[buf+1]</code> uzunluk, <code className="text-emerald-300">buf+2</code> metin)
+                      </td>
+                    </tr>
+                    <tr>
                       <td className="px-3 py-2 font-mono font-semibold text-amber-300">09h</td>
                       <td className="px-3 py-2">String yazdır</td>
                       <td className="px-3 py-2 text-slate-300">
@@ -135,9 +156,9 @@ export function CheatSheetDrawer({ open, onClose }: CheatSheetDrawerProps) {
                       </td>
                     </tr>
                     <tr>
-                      <td className="px-3 py-2 font-mono font-semibold text-amber-300">4Ch</td>
+                      <td className="px-3 py-2 font-mono font-semibold text-amber-300">4Ch / 00h</td>
                       <td className="px-3 py-2">Programı bitir</td>
-                      <td className="px-3 py-2 text-slate-300">DOS\'a normal dönüş</td>
+                      <td className="px-3 py-2 text-slate-300">DOS&apos;a normal dönüş (<code>INT 20h</code> de desteklenir)</td>
                     </tr>
                   </tbody>
                 </table>

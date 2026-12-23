@@ -26,12 +26,39 @@ function formatOperandSizeTr(size: OperandSize): string {
 function getExpectedArity(mnemonic: string): { min: number; max: number } {
   switch (mnemonic) {
     case 'RET':
+      return { min: 0, max: 1 };
     case 'CBW':
+    case 'CWD':
     case 'NOP':
+    case 'HLT':
+    case 'CLC':
+    case 'STC':
+    case 'CMC':
+    case 'CLD':
+    case 'STD':
+    case 'PUSHF':
+    case 'POPF':
+    case 'LAHF':
+    case 'SAHF':
+    case 'PUSHA':
+    case 'POPA':
+    case 'MOVSB':
+    case 'MOVSW':
+    case 'LODSB':
+    case 'LODSW':
+    case 'STOSB':
+    case 'STOSW':
+    case 'CMPSB':
+    case 'CMPSW':
+    case 'SCASB':
+    case 'SCASW':
+    case 'XLAT':
+    case 'XLATB':
       return { min: 0, max: 0 };
     case 'INC':
     case 'DEC':
     case 'NEG':
+    case 'NOT':
     case 'MUL':
     case 'IMUL':
     case 'DIV':
@@ -450,7 +477,16 @@ export function assemble(source: string): CompiledProgram {
         });
         continue;
       }
-    } else if (mn === 'SHR' || mn === 'SHL') {
+    } else if (
+      mn === 'SHR' ||
+      mn === 'SHL' ||
+      mn === 'SAL' ||
+      mn === 'SAR' ||
+      mn === 'ROL' ||
+      mn === 'ROR' ||
+      mn === 'RCL' ||
+      mn === 'RCR'
+    ) {
       const [dst, count] = resolvedOps;
       if (dst.kind !== 'register' && dst.kind !== 'memory') {
         diagnostics.push({
@@ -551,7 +587,7 @@ export function assemble(source: string): CompiledProgram {
         });
         continue;
       }
-    } else if (mn === 'INC' || mn === 'DEC' || mn === 'NEG') {
+    } else if (mn === 'INC' || mn === 'DEC' || mn === 'NEG' || mn === 'NOT') {
       const [op] = resolvedOps;
       if (op.kind !== 'register' && op.kind !== 'memory') {
         diagnostics.push({
@@ -589,10 +625,15 @@ export function assemble(source: string): CompiledProgram {
         continue;
       }
       if (op.value === 0x21) {
-        if (lastLoadedAhImm === 0x4c) {
+        if (lastLoadedAhImm === 0x4c || lastLoadedAhImm === 0x00) {
           hasDosExit = true;
         }
-        if (lastLoadedAhImm === 0x09 && lastLoadedDxSymbol && !lastLoadedDxSymbol.hasDollarTerminator) {
+        if (
+          lastLoadedAhImm === 0x09 &&
+          lastLoadedDxSymbol &&
+          lastLoadedDxSymbol.isString &&
+          !lastLoadedDxSymbol.hasDollarTerminator
+        ) {
           diagnostics.push({
             code: 'MISSING_DOLLAR_TERMINATOR',
             severity: 'error',
@@ -602,12 +643,27 @@ export function assemble(source: string): CompiledProgram {
             suggestion: `'${lastLoadedDxSymbol.name}' tanımının sonuna '$' ekleyin (örneğin: ${lastLoadedDxSymbol.name} db 'Result: $').`,
           });
         }
+      } else if (op.value === 0x20) {
+        hasDosExit = true;
+      }
+    } else if (mn === 'RET' && resolvedOps.length === 1) {
+      if (resolvedOps[0].kind !== 'immediate') {
+        diagnostics.push({
+          code: 'INVALID_OPERAND',
+          severity: 'error',
+          line: pInst.line,
+          title: 'RET operandı sabit sayı olmalıdır',
+          message: 'RET komutu yalnızca opsiyonel sabit bir byte sayısı (ör. `ret 2`) alabilir.',
+          suggestion: 'Parametresiz `ret` veya `ret 2` şeklinde yazın.',
+        });
+        continue;
       }
     }
 
     instructions.push({
       index: instructions.length,
       mnemonic: mn,
+      repPrefix: pInst.repPrefix,
       operands: resolvedOps,
       line: pInst.line,
       macroDefLine: pInst.macroDefLine,

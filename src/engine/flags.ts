@@ -215,7 +215,11 @@ export function computeShrFlags(
       : `Son çıkan bit ${CF}`;
   const reason = `SHR ${a}, ${count} (sonuç=${result}) -> ${parityNote}: CF=${CF}, ZF=${ZF}`;
 
-  return { result, flags: { CF, ZF, SF, OF }, reason };
+  return {
+    result,
+    flags: { ...prevFlags, CF, ZF, SF, OF, PF: computeParity(result) },
+    reason,
+  };
 }
 
 export function computeShlFlags(
@@ -250,5 +254,177 @@ export function computeShlFlags(
   const OF: 0 | 1 = count === 1 ? ((msbAfter ^ CF) as 0 | 1) : prevFlags.OF;
 
   const reason = `SHL ${a}, ${count} (sonuç=${result}) -> Taşan MSB=${CF}: CF=${CF}, ZF=${ZF}, SF=${SF}`;
-  return { result, flags: { CF, ZF, SF, OF }, reason };
+  return {
+    result,
+    flags: { ...prevFlags, CF, ZF, SF, OF, PF: computeParity(result) },
+    reason,
+  };
+}
+
+export function computeSarFlags(
+  aRaw: number,
+  count: number,
+  size: OperandSize,
+  prevFlags: FlagsState,
+): FlagUpdateResult {
+  const mask = maskForSize(size);
+  const signBit = signBitForSize(size);
+  const a = aRaw & mask;
+
+  if (count === 0) {
+    return { result: a, flags: { ...prevFlags }, reason: `SAR count=0 -> Flagler değişmedi` };
+  }
+
+  const origSign = a & signBit;
+  let val = a;
+  let lastBitOut: 0 | 1 = 0;
+  for (let i = 0; i < count; i++) {
+    lastBitOut = (val & 1) as 0 | 1;
+    val = ((val >>> 1) | origSign) & mask;
+  }
+  const result = val & mask;
+  const CF: 0 | 1 = lastBitOut;
+  const ZF: 0 | 1 = result === 0 ? 1 : 0;
+  const SF: 0 | 1 = (result & signBit) !== 0 ? 1 : 0;
+  const OF: 0 | 1 = count === 1 ? 0 : prevFlags.OF;
+
+  return {
+    result,
+    flags: { ...prevFlags, CF, ZF, SF, OF, PF: computeParity(result) },
+    reason: `SAR ${toSigned(a, size)}, ${count} -> İşaret korundu (${toSigned(result, size)}), CF=${CF}`,
+  };
+}
+
+export function computeRolFlags(
+  aRaw: number,
+  count: number,
+  size: OperandSize,
+  prevFlags: FlagsState,
+): FlagUpdateResult {
+  const mask = maskForSize(size);
+  const signBit = signBitForSize(size);
+  let val = aRaw & mask;
+  if (count === 0) {
+    return { result: val, flags: { ...prevFlags }, reason: `ROL count=0 -> Flagler değişmedi` };
+  }
+  let cf: 0 | 1 = prevFlags.CF;
+  for (let i = 0; i < count; i++) {
+    const msb = ((val & signBit) !== 0 ? 1 : 0) as 0 | 1;
+    val = ((val << 1) | msb) & mask;
+    cf = msb;
+  }
+  const msbAfter = ((val & signBit) !== 0 ? 1 : 0) as 0 | 1;
+  const OF: 0 | 1 = count === 1 ? ((msbAfter ^ cf) as 0 | 1) : prevFlags.OF;
+  return {
+    result: val,
+    flags: { ...prevFlags, CF: cf, OF },
+    reason: `ROL ${aRaw & mask}, ${count} = ${val} -> CF=${cf}, OF=${OF}`,
+  };
+}
+
+export function computeRorFlags(
+  aRaw: number,
+  count: number,
+  size: OperandSize,
+  prevFlags: FlagsState,
+): FlagUpdateResult {
+  const mask = maskForSize(size);
+  const signBit = signBitForSize(size);
+  const secondBit = signBit >>> 1;
+  let val = aRaw & mask;
+  if (count === 0) {
+    return { result: val, flags: { ...prevFlags }, reason: `ROR count=0 -> Flagler değişmedi` };
+  }
+  let cf: 0 | 1 = prevFlags.CF;
+  for (let i = 0; i < count; i++) {
+    const lsb = (val & 1) as 0 | 1;
+    val = ((val >>> 1) | (lsb ? signBit : 0)) & mask;
+    cf = lsb;
+  }
+  const b1 = ((val & signBit) !== 0 ? 1 : 0) as 0 | 1;
+  const b2 = ((val & secondBit) !== 0 ? 1 : 0) as 0 | 1;
+  const OF: 0 | 1 = count === 1 ? ((b1 ^ b2) as 0 | 1) : prevFlags.OF;
+  return {
+    result: val,
+    flags: { ...prevFlags, CF: cf, OF },
+    reason: `ROR ${aRaw & mask}, ${count} = ${val} -> CF=${cf}, OF=${OF}`,
+  };
+}
+
+export function computeRclFlags(
+  aRaw: number,
+  count: number,
+  size: OperandSize,
+  prevFlags: FlagsState,
+): FlagUpdateResult {
+  const mask = maskForSize(size);
+  const signBit = signBitForSize(size);
+  let val = aRaw & mask;
+  let cf: 0 | 1 = prevFlags.CF;
+  if (count === 0) {
+    return { result: val, flags: { ...prevFlags }, reason: `RCL count=0 -> Flagler değişmedi` };
+  }
+  for (let i = 0; i < count; i++) {
+    const msb = ((val & signBit) !== 0 ? 1 : 0) as 0 | 1;
+    val = ((val << 1) | cf) & mask;
+    cf = msb;
+  }
+  const msbAfter = ((val & signBit) !== 0 ? 1 : 0) as 0 | 1;
+  const OF: 0 | 1 = count === 1 ? ((msbAfter ^ cf) as 0 | 1) : prevFlags.OF;
+  return {
+    result: val,
+    flags: { ...prevFlags, CF: cf, OF },
+    reason: `RCL ${aRaw & mask}, ${count} = ${val} -> CF=${cf}, OF=${OF}`,
+  };
+}
+
+export function computeRcrFlags(
+  aRaw: number,
+  count: number,
+  size: OperandSize,
+  prevFlags: FlagsState,
+): FlagUpdateResult {
+  const mask = maskForSize(size);
+  const signBit = signBitForSize(size);
+  const secondBit = signBit >>> 1;
+  let val = aRaw & mask;
+  let cf: 0 | 1 = prevFlags.CF;
+  if (count === 0) {
+    return { result: val, flags: { ...prevFlags }, reason: `RCR count=0 -> Flagler değişmedi` };
+  }
+  for (let i = 0; i < count; i++) {
+    const lsb = (val & 1) as 0 | 1;
+    val = ((val >>> 1) | (cf ? signBit : 0)) & mask;
+    cf = lsb;
+  }
+  const b1 = ((val & signBit) !== 0 ? 1 : 0) as 0 | 1;
+  const b2 = ((val & secondBit) !== 0 ? 1 : 0) as 0 | 1;
+  const OF: 0 | 1 = count === 1 ? ((b1 ^ b2) as 0 | 1) : prevFlags.OF;
+  return {
+    result: val,
+    flags: { ...prevFlags, CF: cf, OF },
+    reason: `RCR ${aRaw & mask}, ${count} = ${val} -> CF=${cf}, OF=${OF}`,
+  };
+}
+
+export function packFlags16(flags: FlagsState): number {
+  let word = 0x0002; // bit 1 is always 1 on 8086
+  if (flags.CF) word |= 1 << 0;
+  if (flags.PF) word |= 1 << 2;
+  if (flags.ZF) word |= 1 << 6;
+  if (flags.SF) word |= 1 << 7;
+  if (flags.DF) word |= 1 << 10;
+  if (flags.OF) word |= 1 << 11;
+  return word;
+}
+
+export function unpackFlags16(word: number): FlagsState {
+  return {
+    CF: ((word >> 0) & 1) as 0 | 1,
+    PF: ((word >> 2) & 1) as 0 | 1,
+    ZF: ((word >> 6) & 1) as 0 | 1,
+    SF: ((word >> 7) & 1) as 0 | 1,
+    DF: ((word >> 10) & 1) as 0 | 1,
+    OF: ((word >> 11) & 1) as 0 | 1,
+  };
 }

@@ -1,4 +1,5 @@
 import {
+  REP_PREFIXES,
   isInstruction,
   isReg16,
   isReg8,
@@ -9,6 +10,7 @@ import type {
   Diagnostic,
   Operand,
   OperandSize,
+  RepPrefix,
   SourceLine,
   Token,
 } from './types';
@@ -25,6 +27,7 @@ export interface ParsedDataDecl {
 
 export interface ParsedInstruction {
   mnemonic: string;
+  repPrefix?: RepPrefix;
   rawOperandGroups: Token[][];
   operands: Operand[];
   line: number;
@@ -1190,6 +1193,34 @@ export function parseLines(lines: SourceLine[]): ParseResult {
 
     if (idx >= toks.length) continue;
 
+    // Optional REP / REPE / REPZ / REPNE / REPNZ prefix for string ops
+    let repPrefix: RepPrefix | undefined;
+    if (
+      toks[idx].type === 'IDENTIFIER' &&
+      REP_PREFIXES.has(toks[idx].value.toUpperCase())
+    ) {
+      const pUp = toks[idx].value.toUpperCase();
+      repPrefix =
+        pUp === 'REP'
+          ? 'REP'
+          : pUp === 'REPE' || pUp === 'REPZ'
+            ? 'REPE'
+            : 'REPNE';
+      idx++;
+      if (idx >= toks.length) {
+        diagnostics.push({
+          code: 'SYNTAX_ERROR',
+          severity: 'error',
+          line: line.line,
+          col: toks[idx - 1].col,
+          title: `${pUp} sonrası string komutu eksik`,
+          message: `'${pUp}' önekini bir string komutu izlemelidir (MOVSB, STOSB, CMPSB, SCASB vb.).`,
+          suggestion: 'Örneğin: rep movsb veya rep stosb',
+        });
+        continue;
+      }
+    }
+
     // Instruction mnemonic
     const mnTok = toks[idx];
     if (mnTok.type !== 'IDENTIFIER') {
@@ -1235,6 +1266,7 @@ export function parseLines(lines: SourceLine[]): ParseResult {
     if (!operandFailed) {
       instructions.push({
         mnemonic,
+        repPrefix,
         rawOperandGroups: rawGroups,
         operands,
         line: line.line,

@@ -86,6 +86,7 @@ export function IdeWorkspace({
   const cpuRef = useRef<Emulator8086 | null>(null);
   const compiledRef = useRef<CompiledProgram | null>(null);
   const playTimerRef = useRef<number | null>(null);
+  const resumeModeRef = useRef<'run' | 'play' | 'step' | null>(null);
 
   const [execState, setExecState] = useState<ExecutionState | null>(null);
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([]);
@@ -177,10 +178,14 @@ export function IdeWorkspace({
 
   const handleRun = () => {
     stopPlayback();
+    resumeModeRef.current = 'run';
     const cpu = ensureCompiledCpu(true);
     if (!cpu) return;
     const state = cpu.run();
     setExecState(state);
+    if (!state.waitingForInput) {
+      resumeModeRef.current = null;
+    }
     if (state.error) {
       setDiagnostics([state.error]);
     }
@@ -189,9 +194,11 @@ export function IdeWorkspace({
   const handleStep = useCallback(() => {
     const cpu = ensureCompiledCpu(false);
     if (!cpu) return;
+    if (cpu.getState().waitingForInput) return;
     if (cpu.getState().halted) {
       cpu.reset();
     }
+    resumeModeRef.current = 'step';
     const state = cpu.step(true);
     setExecState(state);
     setScrollToActiveKey((k) => k + 1);
@@ -205,6 +212,7 @@ export function IdeWorkspace({
 
   const handleStepBack = () => {
     stopPlayback();
+    resumeModeRef.current = null;
     if (!cpuRef.current || !cpuRef.current.canStepBack()) return;
     const state = cpuRef.current.stepBack();
     setExecState(state);
@@ -214,9 +222,40 @@ export function IdeWorkspace({
 
   const handleReset = () => {
     stopPlayback();
+    resumeModeRef.current = null;
     setValidationReport(null);
     ensureCompiledCpu(true);
   };
+
+  const handleSubmitInput = useCallback(
+    (text: string) => {
+      const cpu = cpuRef.current;
+      if (!cpu) return;
+      let next = cpu.provideInput(text);
+      if (next.error) {
+        setExecState(next);
+        setDiagnostics([next.error]);
+        resumeModeRef.current = null;
+        return;
+      }
+      if (resumeModeRef.current === 'run' && !next.halted) {
+        next = cpu.run();
+        if (!next.waitingForInput) {
+          resumeModeRef.current = null;
+        }
+        if (next.error) {
+          setDiagnostics([next.error]);
+        }
+      } else if (resumeModeRef.current === 'play' && !next.halted && !next.waitingForInput) {
+        setIsPlaying(true);
+      } else {
+        resumeModeRef.current = null;
+      }
+      setExecState(next);
+      setScrollToActiveKey((k) => k + 1);
+    },
+    [],
+  );
 
   const handleTogglePlay = () => {
     if (isPlaying) {
@@ -243,7 +282,10 @@ export function IdeWorkspace({
       const next = cpu.step(true);
       setExecState(next);
       setScrollToActiveKey((k) => k + 1);
-      if (next.error) {
+      if (next.waitingForInput) {
+        resumeModeRef.current = 'play';
+        stopPlayback();
+      } else if (next.error) {
         setDiagnostics([next.error]);
         stopPlayback();
       } else if (next.halted) {
@@ -534,6 +576,8 @@ export function IdeWorkspace({
           exitCode={execState?.exitCode ?? null}
           stepCount={execState?.stepCount ?? 0}
           hasError={diagnostics.length > 0 || Boolean(execState?.error)}
+          waitingForInput={execState?.waitingForInput ?? null}
+          onSubmitInput={handleSubmitInput}
         />
 
         <MemoryPanel

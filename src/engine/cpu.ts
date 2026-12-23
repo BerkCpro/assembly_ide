@@ -3,10 +3,17 @@ import {
   computeIncDecFlags,
   computeLogicFlags,
   computeNegFlags,
+  computeRclFlags,
+  computeRcrFlags,
+  computeRolFlags,
+  computeRorFlags,
+  computeSarFlags,
   computeShlFlags,
   computeShrFlags,
   computeSubFlags,
+  packFlags16,
   toSigned,
+  unpackFlags16,
 } from './flags';
 import type {
   CompiledProgram,
@@ -19,6 +26,7 @@ import type {
   RegName,
   RegistersState,
   StackEntry,
+  WaitingForInput,
 } from './types';
 
 export const DEFAULT_MAX_STEPS = 10_000;
@@ -42,6 +50,8 @@ interface InternalSnapshot {
   ports: Record<number, number>;
   stack: StackEntry[];
   output: string;
+  inputQueue: string;
+  waitingForInput: WaitingForInput | null;
   stepCount: number;
   halted: boolean;
   exitCode: number | null;
@@ -64,6 +74,8 @@ export class Emulator8086 {
   private ports!: Record<number, number>;
   private stack!: StackEntry[];
   private output!: string;
+  private inputQueue!: string;
+  private waitingForInput!: WaitingForInput | null;
   private stepCount!: number;
   private halted!: boolean;
   private exitCode!: number | null;
@@ -78,12 +90,12 @@ export class Emulator8086 {
   private changedPorts!: number[];
   private history: InternalSnapshot[] = [];
 
-  constructor(program: CompiledProgram) {
+  constructor(program: CompiledProgram, initialInput = '') {
     this.program = program;
-    this.reset();
+    this.reset(initialInput);
   }
 
-  public reset(): void {
+  public reset(initialInput = ''): void {
     const stackTop = this.program.metadata.stackSize || 0x100;
     this.registers = {
       AX: 0,
@@ -100,11 +112,13 @@ export class Emulator8086 {
       CS: CODE_SEG_VALUE,
       IP: this.program.entryIndex,
     };
-    this.flags = { CF: 0, ZF: 0, SF: 0, OF: 0, PF: 0 };
+    this.flags = { CF: 0, ZF: 0, SF: 0, OF: 0, PF: 0, DF: 0 };
     this.memory = new Uint8Array(this.program.dataBytes);
     this.ports = { ...DEFAULT_VIRTUAL_PORTS };
     this.stack = [];
     this.output = '';
+    this.inputQueue = initialInput;
+    this.waitingForInput = null;
     this.stepCount = 0;
     this.halted = !this.program.ok || this.program.instructions.length === 0;
     this.exitCode = null;
@@ -120,6 +134,89 @@ export class Emulator8086 {
     this.history = [];
   }
 
+  public queueInput(text: string): void {
+    this.inputQueue += text;
+  }
+
+  public provideInput(text: string): ExecutionState {
+    if (!this.waitingForInput || this.halted) {
+      if (text) this.inputQueue += text;
+      return this.getState();
+    }
+
+    const req = this.waitingForInput;
+    const changedRegs = new Set<string>();
+    const changedMem: number[] = [];
+
+    if (req.kind === 'char') {
+      const ch = text.length > 0 ? text[0] : '\r';
+      const code = ch.charCodeAt(0) & 0xff;
+      if (text.length > 1) {
+        this.inputQueue = text.slice(1) + this.inputQueue;
+      }
+      this.setReg('AL', code, changedRegs);
+      if (req.echo) {
+        this.output += code === 0x0d ? '\n' : ch;
+      }
+      this.lastFlagReason = `INT 21h (AH=${req.ah.toString(16).toUpperCase().padStart(2, '0')}h) -> AL = '${code === 0x0d ? 'Enter' : ch}' (${code.toString(16).toUpperCase().padStart(2, '0')}h)`;
+    } else {
+      const clean = text.replace(/\r?\n$/, '');
+      const bufAddr = req.bufferAddr ?? 0;
+      const maxLen = req.maxLen ?? 0;
+      this.writeBufferedString(bufAddr, maxLen, clean, req.line, changedMem);
+      this.output += `${clean}\n`;
+      this.lastFlagReason = `INT 21h (0Ah) -> "${clean}" (${Math.min(clean.length, Math.max(0, maxLen - 1))} karakter) belleğe yazıldı`;
+    }
+
+    this.waitingForInput = null;
+    if (!this.halted) {
+      this.ipIndex = this.ipIndex + 1;
+      this.registers.IP = this.ipIndex;
+      if (this.ipIndex >= this.program.instructions.length) {
+        this.halted = true;
+      }
+    }
+
+    this.changedRegisters = Array.from(changedRegs);
+    this.changedFlags = [];
+    this.changedMemoryOffsets = changedMem;
+    this.changedPorts = [];
+    return this.getState();
+  }
+
+  private writeBufferedString(
+    bufAddr: number,
+    maxLen: number,
+    str: string,
+    line: number,
+    changedMem: number[],
+  ): boolean {
+    const capacity = maxLen > 0 ? maxLen - 1 : 0;
+    const truncated = str.slice(0, capacity);
+    const neededEnd = bufAddr + 2 + truncated.length + 1;
+    if (bufAddr < 0 || neededEnd > this.memory.length) {
+      this.failRuntime({
+        code: 'MEMORY_OUT_OF_BOUNDS',
+        severity: 'error',
+        line,
+        title: 'INT 21h (0Ah) bellek sınırı aşıldı',
+        message: `DX=${bufAddr.toString(16).toUpperCase()}h tamponu veri segmenti sınırını aşıyor.`,
+        suggestion: 'Tamponu `buf db 20, ?, 20 dup(?)` şeklinde yeterli boyutta tanımlayın.',
+      });
+      return false;
+    }
+
+    this.memory[bufAddr + 1] = truncated.length & 0xff;
+    changedMem.push(bufAddr + 1);
+    for (let i = 0; i < truncated.length; i++) {
+      this.memory[bufAddr + 2 + i] = truncated.charCodeAt(i) & 0xff;
+      changedMem.push(bufAddr + 2 + i);
+    }
+    this.memory[bufAddr + 2 + truncated.length] = 0x0d; // CR
+    changedMem.push(bufAddr + 2 + truncated.length);
+    return true;
+  }
+
   public canStepBack(): boolean {
     return this.history.length > 0;
   }
@@ -133,6 +230,8 @@ export class Emulator8086 {
     this.ports = { ...prev.ports };
     this.stack = prev.stack.map((s) => ({ ...s }));
     this.output = prev.output;
+    this.inputQueue = prev.inputQueue;
+    this.waitingForInput = prev.waitingForInput ? { ...prev.waitingForInput } : null;
     this.stepCount = prev.stepCount;
     this.halted = prev.halted;
     this.exitCode = prev.exitCode;
@@ -159,6 +258,8 @@ export class Emulator8086 {
       ports: { ...this.ports },
       stack: this.stack.map((s) => ({ ...s })),
       output: this.output,
+      inputQueue: this.inputQueue,
+      waitingForInput: this.waitingForInput ? { ...this.waitingForInput } : null,
       stepCount: this.stepCount,
       halted: this.halted,
       exitCode: this.exitCode,
@@ -183,6 +284,7 @@ export class Emulator8086 {
       ports: { ...this.ports },
       stack: this.stack.map((s) => ({ ...s })),
       output: this.output,
+      waitingForInput: this.waitingForInput ? { ...this.waitingForInput } : null,
       stepCount: this.stepCount,
       halted: this.halted,
       exitCode: this.exitCode,
@@ -409,11 +511,71 @@ export class Emulator8086 {
     this.halted = true;
   }
 
-  private handleInt21h(inst: Instruction, changedRegs: Set<string>): void {
+  private handleInt21h(
+    inst: Instruction,
+    changedRegs: Set<string>,
+    changedFlags: (keyof FlagsState)[],
+    changedMem: number[],
+  ): boolean {
     const ah = this.getReg('AH');
 
+    if (ah === 0x00 || ah === 0x4c) {
+      this.halted = true;
+      this.exitCode = ah === 0x4c ? this.getReg('AL') : 0;
+      return false;
+    }
+
+    if (ah === 0x01 || ah === 0x07 || ah === 0x08) {
+      const echo = ah === 0x01;
+      if (this.inputQueue.length > 0) {
+        const ch = this.inputQueue[0];
+        this.inputQueue = this.inputQueue.slice(1);
+        const code = ch.charCodeAt(0) & 0xff;
+        this.setReg('AL', code, changedRegs);
+        if (echo) {
+          this.output += code === 0x0d ? '\n' : ch;
+        }
+        this.lastFlagReason = `INT 21h (AH=${ah.toString(16).toUpperCase().padStart(2, '0')}h) -> AL = '${code === 0x0d ? 'Enter' : ch}' (${code.toString(16).toUpperCase().padStart(2, '0')}h)`;
+        return false;
+      }
+      this.waitingForInput = {
+        kind: 'char',
+        ah,
+        echo,
+        line: inst.line,
+      };
+      return true;
+    }
+
+    if (ah === 0x02) {
+      // Print single ASCII char in DL
+      // CRITICAL REAL DOS BEHAVIOR: INT 21h / AH=02h sets AL = DL!
+      const dl = this.getReg('DL');
+      this.output += String.fromCharCode(dl);
+      this.setReg('AL', dl, changedRegs);
+      return false;
+    }
+
+    if (ah === 0x06) {
+      // Direct Console I/O
+      const dl = this.getReg('DL');
+      if (dl !== 0xff) {
+        this.output += String.fromCharCode(dl);
+        this.setReg('AL', dl, changedRegs);
+      } else if (this.inputQueue.length > 0) {
+        const ch = this.inputQueue[0];
+        this.inputQueue = this.inputQueue.slice(1);
+        this.setReg('AL', ch.charCodeAt(0) & 0xff, changedRegs);
+        this.applyFlags({ ...this.flags, ZF: 0 }, 'INT 21h (06h): Karakter okundu (ZF=0)', changedFlags);
+      } else {
+        this.setReg('AL', 0, changedRegs);
+        this.applyFlags({ ...this.flags, ZF: 1 }, 'INT 21h (06h): Tamponda karakter yok (ZF=1)', changedFlags);
+      }
+      return false;
+    }
+
     if (ah === 0x09) {
-      // Print $-terminated string at DS:DX
+      // Print $-terminated string at DS:DX (scans live memory so dynamic 0Ah buffers work!)
       const dx = this.getReg('DX');
       if (dx >= this.memory.length) {
         this.failRuntime({
@@ -424,21 +586,7 @@ export class Emulator8086 {
           message: `DX (${dx.toString(16).toUpperCase()}h) geçerli veri segmenti sınırları dışında.`,
           suggestion: 'INT 21h çağrısından önce `mov dx, offset mesaj` ile geçerli string adresini yükleyin.',
         });
-        return;
-      }
-
-      // Check if DX points to a known string symbol missing '$'
-      const exactSym = this.program.dataSymbols.find((s) => s.offset === dx);
-      if (exactSym && !exactSym.hasDollarTerminator) {
-        this.failRuntime({
-          code: 'MISSING_DOLLAR_TERMINATOR',
-          severity: 'error',
-          line: inst.line,
-          title: `String sonunda '$' karakteri eksik ('${exactSym.name}')`,
-          message: `INT 21h (AH=09h) servisi '${exactSym.name}' metnini '$' karakterine kadar basar, ancak metin '$' ile bitmiyor!`,
-          suggestion: `.data bölümünde '${exactSym.name}' sonuna '$' ekleyin (ör. ${exactSym.name} db 'Result: $').`,
-        });
-        return;
+        return false;
       }
 
       let chars = '';
@@ -451,41 +599,87 @@ export class Emulator8086 {
           foundDollar = true;
           break;
         }
-        if (byte === 0x00) {
-          break;
-        }
         chars += String.fromCharCode(byte);
       }
 
       if (!foundDollar) {
+        const exactSym = this.program.dataSymbols.find((s) => s.offset === dx);
         this.failRuntime({
           code: 'MISSING_DOLLAR_TERMINATOR',
           severity: 'error',
           line: inst.line,
-          title: `INT 21h (09h) için '$' sonlandırıcısı bulunamadı`,
-          message: `DX=${dx.toString(16).toUpperCase()}h adresinden itibaren '$' karakteri bulunamadı.`,
-          suggestion: "Ekrana yazdıracağınız her metnin sonuna '$' karakteri ekleyin.",
+          title: exactSym
+            ? `String sonunda '$' karakteri eksik ('${exactSym.name}')`
+            : `INT 21h (09h) için '$' sonlandırıcısı bulunamadı`,
+          message: exactSym
+            ? `INT 21h (AH=09h) servisi '${exactSym.name}' metnini '$' karakterine kadar basar, ancak bellekte '$' bulunamadı!`
+            : `DX=${dx.toString(16).toUpperCase()}h adresinden itibaren '$' karakteri bulunamadı.`,
+          suggestion: "Ekrana yazdıracağınız metnin sonuna '$' karakteri ekleyin (dinamik 0Ah tamponuysa sonuna '$' yazın).",
         });
-        return;
+        return false;
       }
 
       this.output += chars;
-      return;
+      return false;
     }
 
-    if (ah === 0x02) {
-      // Print single ASCII char in DL
-      // CRITICAL REAL DOS BEHAVIOR: INT 21h / AH=02h sets AL = DL!
-      const dl = this.getReg('DL');
-      this.output += String.fromCharCode(dl);
-      this.setReg('AL', dl, changedRegs);
-      return;
+    if (ah === 0x0a) {
+      // Buffered String Input at DS:DX ([DX]=maxLen, [DX+1]=actualLen, [DX+2..]=chars+0Dh)
+      const dx = this.getReg('DX');
+      if (dx < 0 || dx + 2 >= this.memory.length) {
+        this.failRuntime({
+          code: 'MEMORY_OUT_OF_BOUNDS',
+          severity: 'error',
+          line: inst.line,
+          title: 'INT 21h (0Ah) geçersiz tampon adresi',
+          message: `DX (${dx.toString(16).toUpperCase()}h) tamponu geçerli veri segmenti dışında.`,
+          suggestion: 'Örnek tampon: `buf db 20, ?, 20 dup(?)` ve `mov dx, offset buf`.',
+        });
+        return false;
+      }
+
+      const maxLen = this.memory[dx];
+      if (maxLen === 0) {
+        this.failRuntime({
+          code: 'INVALID_OPERAND',
+          severity: 'error',
+          line: inst.line,
+          title: 'INT 21h (0Ah) tampon boyutu 0',
+          message: 'Tamponun ilk baytı (`[DX]`) alınabilecek maksimum uzunluğu belirtmelidir (ör. `20`).',
+          suggestion: 'Tamponu `buf db 20, ?, 20 dup(?)` şeklinde tanımlayın.',
+        });
+        return false;
+      }
+
+      const newlineIdx = this.inputQueue.search(/\r|\n/);
+      if (newlineIdx >= 0) {
+        const lineStr = this.inputQueue.slice(0, newlineIdx);
+        const nextPos =
+          this.inputQueue[newlineIdx] === '\r' && this.inputQueue[newlineIdx + 1] === '\n'
+            ? newlineIdx + 2
+            : newlineIdx + 1;
+        this.inputQueue = this.inputQueue.slice(nextPos);
+        this.writeBufferedString(dx, maxLen, lineStr, inst.line, changedMem);
+        this.output += `${lineStr}\n`;
+        this.lastFlagReason = `INT 21h (0Ah) -> "${lineStr}" belleğe yazıldı`;
+        return false;
+      }
+
+      this.waitingForInput = {
+        kind: 'string',
+        ah: 0x0a,
+        echo: true,
+        maxLen,
+        bufferAddr: dx,
+        line: inst.line,
+      };
+      return true;
     }
 
-    if (ah === 0x4c) {
-      this.halted = true;
-      this.exitCode = this.getReg('AL');
-      return;
+    if (ah === 0x0b) {
+      // Check STDIN input status
+      this.setReg('AL', this.inputQueue.length > 0 ? 0xff : 0x00, changedRegs);
+      return false;
     }
 
     this.failRuntime({
@@ -493,13 +687,40 @@ export class Emulator8086 {
       severity: 'error',
       line: inst.line,
       title: `Desteklenmeyen INT 21h servisi: AH=${ah.toString(16).toUpperCase().padStart(2, '0')}h`,
-      message: `Bu platformda CEN3005 müfredatındaki DOS servisleri desteklenir: AH=09h (string yazdır), AH=02h (karakter yazdır), AH=4Ch (çıkış).`,
-      suggestion: 'INT 21h öncesi AH registerına 09h, 02h veya 4Ch yüklediğinizden emin olun.',
+      message: `Desteklenen DOS INT 21h servisleri: 00h/4Ch (çıkış), 01h/07h/08h (karakter al), 02h (karakter bas), 06h (doğrudan I/O), 09h (string bas), 0Ah (string al), 0Bh (girdi durumu).`,
+      suggestion: 'INT 21h öncesi AH registerına desteklenen bir servis kodu yükleyin.',
+    });
+    return false;
+  }
+
+  private handleInt10h(inst: Instruction): void {
+    const ah = this.getReg('AH');
+    if (ah === 0x0e) {
+      // BIOS Teletype character output in AL
+      this.output += String.fromCharCode(this.getReg('AL'));
+      return;
+    }
+    if (ah === 0x00) {
+      // Set video mode / clear screen
+      this.output = '';
+      return;
+    }
+    if (ah === 0x02) {
+      // Set cursor position (no-op in stream terminal)
+      return;
+    }
+    this.failRuntime({
+      code: 'UNSUPPORTED_INT',
+      severity: 'error',
+      line: inst.line,
+      title: `Desteklenmeyen INT 10h servisi: AH=${ah.toString(16).toUpperCase().padStart(2, '0')}h`,
+      message: `BIOS INT 10h için AH=0Eh (teletype karakter yazdır), AH=00h (ekran temizle) ve AH=02h desteklenir.`,
+      suggestion: 'Karakter yazdırmak için `mov ah, 0eh / int 10h` veya DOS `int 21h` kullanın.',
     });
   }
 
   public step(recordHistory = true): ExecutionState {
-    if (this.halted) return this.getState();
+    if (this.halted || this.waitingForInput) return this.getState();
 
     if (this.ipIndex < 0 || this.ipIndex >= this.program.instructions.length) {
       this.halted = true;
@@ -527,6 +748,172 @@ export class Emulator8086 {
     switch (mn) {
       case 'NOP':
         break;
+
+      case 'HLT':
+        this.halted = true;
+        this.exitCode = 0;
+        break;
+
+      case 'CLC':
+        this.applyFlags({ ...this.flags, CF: 0 }, 'CLC -> Carry bayrağı sıfırlandı (CF=0)', changedFlags);
+        break;
+
+      case 'STC':
+        this.applyFlags({ ...this.flags, CF: 1 }, 'STC -> Carry bayrağı 1 yapıldı (CF=1)', changedFlags);
+        break;
+
+      case 'CMC': {
+        const nextCf: 0 | 1 = this.flags.CF ? 0 : 1;
+        this.applyFlags({ ...this.flags, CF: nextCf }, `CMC -> Carry terslendi (CF=${nextCf})`, changedFlags);
+        break;
+      }
+
+      case 'CLD':
+        this.flags = { ...this.flags, DF: 0 };
+        this.lastFlagReason = 'CLD -> Direction Flag=0 (String komutları ileri gider)';
+        break;
+
+      case 'STD':
+        this.flags = { ...this.flags, DF: 1 };
+        this.lastFlagReason = 'STD -> Direction Flag=1 (String komutları geri gider)';
+        break;
+
+      case 'LAHF': {
+        const lowFlags = packFlags16(this.flags) & 0xff;
+        this.setReg('AH', lowFlags, changedRegs);
+        break;
+      }
+
+      case 'SAHF': {
+        const ah = this.getReg('AH');
+        const next = {
+          ...this.flags,
+          CF: ((ah >> 0) & 1) as 0 | 1,
+          PF: ((ah >> 2) & 1) as 0 | 1,
+          ZF: ((ah >> 6) & 1) as 0 | 1,
+          SF: ((ah >> 7) & 1) as 0 | 1,
+        };
+        this.applyFlags(next, 'SAHF -> Alt bayraklar AH registerından yüklendi', changedFlags);
+        break;
+      }
+
+      case 'PUSHF': {
+        if (this.registers.SP < 2) {
+          this.failRuntime({
+            code: 'STACK_OVERFLOW',
+            severity: 'error',
+            line: inst.line,
+            title: 'Stack taşması (PUSHF)',
+            message: 'Stack alanı doldu.',
+            suggestion: 'Her PUSHF için bir POPF kullanın.',
+          });
+          break;
+        }
+        const fWord = packFlags16(this.flags);
+        const newSp = (this.registers.SP - 2) & 0xffff;
+        this.setReg('SP', newSp, changedRegs);
+        this.stack.push({
+          sp: newSp,
+          value: fWord,
+          label: `PUSHF (${fWord.toString(16).toUpperCase().padStart(4, '0')}h)`,
+          kind: 'push',
+        });
+        break;
+      }
+
+      case 'POPF': {
+        if (this.stack.length === 0) {
+          this.failRuntime({
+            code: 'STACK_UNDERFLOW',
+            severity: 'error',
+            line: inst.line,
+            title: 'Boş Stack üzerinden POPF',
+            message: 'Stack boşken POPF çalıştırıldı.',
+            suggestion: 'POPF öncesinde PUSHF yapıldığından emin olun.',
+          });
+          break;
+        }
+        const entry = this.stack.pop()!;
+        this.setReg('SP', (this.registers.SP + 2) & 0xffff, changedRegs);
+        this.applyFlags(unpackFlags16(entry.value), 'POPF -> Bayraklar Stack\'ten geri yüklendi', changedFlags);
+        break;
+      }
+
+      case 'PUSHA': {
+        if (this.registers.SP < 16) {
+          this.failRuntime({
+            code: 'STACK_OVERFLOW',
+            severity: 'error',
+            line: inst.line,
+            title: 'Stack taşması (PUSHA)',
+            message: 'PUSHA için Stack\'te 16 byte yer yok.',
+            suggestion: '`.stack 100h` boyutunu veya eşleşen POPA çağrılarını kontrol edin.',
+          });
+          break;
+        }
+        const origSp = this.registers.SP;
+        const order: Array<{ name: string; val: number }> = [
+          { name: 'AX', val: this.registers.AX },
+          { name: 'CX', val: this.registers.CX },
+          { name: 'DX', val: this.registers.DX },
+          { name: 'BX', val: this.registers.BX },
+          { name: 'SP', val: origSp },
+          { name: 'BP', val: this.registers.BP },
+          { name: 'SI', val: this.registers.SI },
+          { name: 'DI', val: this.registers.DI },
+        ];
+        for (const item of order) {
+          const spNow = (this.registers.SP - 2) & 0xffff;
+          this.setReg('SP', spNow, changedRegs);
+          this.stack.push({
+            sp: spNow,
+            value: item.val & 0xffff,
+            label: `PUSHA ${item.name}`,
+            kind: 'push',
+          });
+        }
+        break;
+      }
+
+      case 'POPA': {
+        if (this.stack.length < 8) {
+          this.failRuntime({
+            code: 'STACK_UNDERFLOW',
+            severity: 'error',
+            line: inst.line,
+            title: 'Yetersiz Stack (POPA)',
+            message: 'POPA 8 adet 16-bit değer bekler ancak Stack\'te yeterli eleman yok.',
+            suggestion: 'POPA öncesinde eşleşen bir PUSHA yapıldığından emin olun.',
+          });
+          break;
+        }
+        const regsOrder: Array<'DI' | 'SI' | 'BP' | null | 'BX' | 'DX' | 'CX' | 'AX'> = [
+          'DI',
+          'SI',
+          'BP',
+          null, // skip saved SP
+          'BX',
+          'DX',
+          'CX',
+          'AX',
+        ];
+        for (const r of regsOrder) {
+          const entry = this.stack.pop()!;
+          this.setReg('SP', (this.registers.SP + 2) & 0xffff, changedRegs);
+          if (r) this.setReg(r, entry.value, changedRegs);
+        }
+        break;
+      }
+
+      case 'XLAT':
+      case 'XLATB': {
+        const addr = (this.getReg('BX') + this.getReg('AL')) & 0xffff;
+        const val = this.readMem(addr, 8, inst.line);
+        if (val !== null) {
+          this.setReg('AL', val, changedRegs);
+        }
+        break;
+      }
 
       case 'MOV': {
         const size = this.resolveOpSize(ops[0], ops[1]);
@@ -909,13 +1296,53 @@ export class Emulator8086 {
         break;
       }
 
-      case 'SHR': {
+      case 'CWD': {
+        const sign = (this.getReg('AX') & 0x8000) !== 0 ? 0xffff : 0x0000;
+        this.setReg('DX', sign, changedRegs);
+        break;
+      }
+
+      case 'NOT': {
+        const size = this.resolveOpSize(ops[0]);
+        const val = this.readOperand(ops[0], size, inst.line);
+        if (val !== null) {
+          const mask = size === 8 ? 0xff : 0xffff;
+          this.writeOperand(ops[0], (~val) & mask, size, inst.line, changedRegs, changedMem);
+        }
+        break;
+      }
+
+      case 'SHR':
+      case 'SHL':
+      case 'SAL':
+      case 'SAR':
+      case 'ROL':
+      case 'ROR':
+      case 'RCL':
+      case 'RCR': {
         const size = this.resolveOpSize(ops[0]);
         const val = this.readOperand(ops[0], size, inst.line);
         const count =
-          ops[1].kind === 'register' ? this.getReg('CL') & 0x1f : ops[1].kind === 'immediate' ? ops[1].value : 1;
+          ops[1].kind === 'register'
+            ? this.getReg('CL') & 0x1f
+            : ops[1].kind === 'immediate'
+              ? ops[1].value
+              : 1;
         if (val !== null) {
-          const res = computeShrFlags(val, count, size, this.flags);
+          const res =
+            mn === 'SHR'
+              ? computeShrFlags(val, count, size, this.flags)
+              : mn === 'SHL' || mn === 'SAL'
+                ? computeShlFlags(val, count, size, this.flags)
+                : mn === 'SAR'
+                  ? computeSarFlags(val, count, size, this.flags)
+                  : mn === 'ROL'
+                    ? computeRolFlags(val, count, size, this.flags)
+                    : mn === 'ROR'
+                      ? computeRorFlags(val, count, size, this.flags)
+                      : mn === 'RCL'
+                        ? computeRclFlags(val, count, size, this.flags)
+                        : computeRcrFlags(val, count, size, this.flags);
           if (this.writeOperand(ops[0], res.result, size, inst.line, changedRegs, changedMem)) {
             this.applyFlags(res.flags, res.reason, changedFlags);
           }
@@ -923,15 +1350,68 @@ export class Emulator8086 {
         break;
       }
 
-      case 'SHL': {
-        const size = this.resolveOpSize(ops[0]);
-        const val = this.readOperand(ops[0], size, inst.line);
-        const count =
-          ops[1].kind === 'register' ? this.getReg('CL') & 0x1f : ops[1].kind === 'immediate' ? ops[1].value : 1;
-        if (val !== null) {
-          const res = computeShlFlags(val, count, size, this.flags);
-          if (this.writeOperand(ops[0], res.result, size, inst.line, changedRegs, changedMem)) {
+      case 'MOVSB':
+      case 'MOVSW':
+      case 'LODSB':
+      case 'LODSW':
+      case 'STOSB':
+      case 'STOSW':
+      case 'CMPSB':
+      case 'CMPSW':
+      case 'SCASB':
+      case 'SCASW': {
+        const isWord = mn.endsWith('W');
+        const opSize: OperandSize = isWord ? 16 : 8;
+        const delta = this.flags.DF ? (isWord ? -2 : -1) : isWord ? 2 : 1;
+        const isCompare = mn.startsWith('CMPS') || mn.startsWith('SCAS');
+        let iters = 1;
+        if (inst.repPrefix) {
+          iters = this.getReg('CX');
+        }
+        const safetyCap = Math.min(iters, 4096);
+        for (let stepI = 0; stepI < safetyCap; stepI++) {
+          const si = this.getReg('SI');
+          const di = this.getReg('DI');
+
+          if (mn.startsWith('MOVS')) {
+            const v = this.readMem(si, opSize, inst.line);
+            if (v === null || !this.writeMem(di, v, opSize, inst.line, changedMem)) break;
+            this.setReg('SI', (si + delta) & 0xffff, changedRegs);
+            this.setReg('DI', (di + delta) & 0xffff, changedRegs);
+          } else if (mn.startsWith('LODS')) {
+            const v = this.readMem(si, opSize, inst.line);
+            if (v === null) break;
+            this.setReg(isWord ? 'AX' : 'AL', v, changedRegs);
+            this.setReg('SI', (si + delta) & 0xffff, changedRegs);
+          } else if (mn.startsWith('STOS')) {
+            const v = this.getReg(isWord ? 'AX' : 'AL');
+            if (!this.writeMem(di, v, opSize, inst.line, changedMem)) break;
+            this.setReg('DI', (di + delta) & 0xffff, changedRegs);
+          } else if (mn.startsWith('CMPS')) {
+            const a = this.readMem(si, opSize, inst.line);
+            const b = this.readMem(di, opSize, inst.line);
+            if (a === null || b === null) break;
+            const res = computeSubFlags(a, b, opSize, 'CMP');
             this.applyFlags(res.flags, res.reason, changedFlags);
+            this.setReg('SI', (si + delta) & 0xffff, changedRegs);
+            this.setReg('DI', (di + delta) & 0xffff, changedRegs);
+          } else if (mn.startsWith('SCAS')) {
+            const a = this.getReg(isWord ? 'AX' : 'AL');
+            const b = this.readMem(di, opSize, inst.line);
+            if (b === null) break;
+            const res = computeSubFlags(a, b, opSize, 'CMP');
+            this.applyFlags(res.flags, res.reason, changedFlags);
+            this.setReg('DI', (di + delta) & 0xffff, changedRegs);
+          }
+
+          if (inst.repPrefix) {
+            const nextCx = (this.getReg('CX') - 1) & 0xffff;
+            this.setReg('CX', nextCx, changedRegs);
+            if (nextCx === 0) break;
+            if (isCompare) {
+              if (inst.repPrefix === 'REPE' && this.flags.ZF === 0) break;
+              if (inst.repPrefix === 'REPNE' && this.flags.ZF === 1) break;
+            }
           }
         }
         break;
@@ -969,14 +1449,25 @@ export class Emulator8086 {
       case 'JNO':
       case 'JP':
       case 'JNP':
+      case 'JPE':
+      case 'JPO':
       case 'JA':
       case 'JAE':
       case 'JB':
       case 'JBE':
+      case 'JNA':
+      case 'JNAE':
+      case 'JNB':
+      case 'JNBE':
       case 'JG':
       case 'JGE':
       case 'JL':
-      case 'JLE': {
+      case 'JLE':
+      case 'JNG':
+      case 'JNGE':
+      case 'JNL':
+      case 'JNLE':
+      case 'JCXZ': {
         const targetOp = ops[0];
         if (targetOp.kind === 'label') {
           const { CF, ZF, SF, OF, PF = 0 } = this.flags;
@@ -987,10 +1478,12 @@ export class Emulator8086 {
               break;
             case 'JC':
             case 'JB':
+            case 'JNAE':
               take = CF === 1;
               break;
             case 'JNC':
             case 'JAE':
+            case 'JNB':
               take = CF === 0;
               break;
             case 'JZ':
@@ -1014,28 +1507,39 @@ export class Emulator8086 {
               take = OF === 0;
               break;
             case 'JP':
+            case 'JPE':
               take = PF === 1;
               break;
             case 'JNP':
+            case 'JPO':
               take = PF === 0;
               break;
             case 'JA':
+            case 'JNBE':
               take = CF === 0 && ZF === 0;
               break;
             case 'JBE':
+            case 'JNA':
               take = CF === 1 || ZF === 1;
               break;
             case 'JG':
+            case 'JNLE':
               take = ZF === 0 && SF === OF;
               break;
             case 'JGE':
+            case 'JNL':
               take = SF === OF;
               break;
             case 'JL':
+            case 'JNGE':
               take = SF !== OF;
               break;
             case 'JLE':
+            case 'JNG':
               take = ZF === 1 || SF !== OF;
+              break;
+            case 'JCXZ':
+              take = this.getReg('CX') === 0;
               break;
           }
           if (take) {
@@ -1048,11 +1552,21 @@ export class Emulator8086 {
         break;
       }
 
-      case 'LOOP': {
+      case 'LOOP':
+      case 'LOOPE':
+      case 'LOOPZ':
+      case 'LOOPNE':
+      case 'LOOPNZ': {
         const targetOp = ops[0];
         const nextCx = (this.getReg('CX') - 1) & 0xffff;
         this.setReg('CX', nextCx, changedRegs);
-        if (nextCx !== 0 && targetOp.kind === 'label') {
+        const condOk =
+          mn === 'LOOP'
+            ? true
+            : mn === 'LOOPE' || mn === 'LOOPZ'
+              ? this.flags.ZF === 1
+              : this.flags.ZF === 0;
+        if (nextCx !== 0 && condOk && targetOp.kind === 'label') {
           const targetIdx = this.program.labels.get(targetOp.key);
           if (targetIdx !== undefined) {
             nextIp = targetIdx;
@@ -1106,29 +1620,39 @@ export class Emulator8086 {
           break;
         }
         const retEntry = this.stack.pop()!;
-        this.setReg('SP', (this.registers.SP + 2) & 0xffff, changedRegs);
+        const extraPop = ops[0]?.kind === 'immediate' ? ops[0].value & 0xffff : 0;
+        this.setReg('SP', (this.registers.SP + 2 + extraPop) & 0xffff, changedRegs);
         nextIp = retEntry.value;
         break;
       }
 
       case 'INT': {
         if (ops[0].kind === 'immediate' && ops[0].value === 0x21) {
-          this.handleInt21h(inst, changedRegs);
+          const paused = this.handleInt21h(inst, changedRegs, changedFlags, changedMem);
+          if (paused) {
+            // Stay on INT 21h until provideInput() supplies char/string!
+            nextIp = this.ipIndex;
+          }
+        } else if (ops[0].kind === 'immediate' && ops[0].value === 0x20) {
+          this.halted = true;
+          this.exitCode = 0;
+        } else if (ops[0].kind === 'immediate' && ops[0].value === 0x10) {
+          this.handleInt10h(inst);
         } else {
           this.failRuntime({
             code: 'UNSUPPORTED_INT',
             severity: 'error',
             line: inst.line,
             title: 'Desteklenmeyen kesme (INT)',
-            message: `Yalnızca DOS servisleri için \`int 21h\` desteklenmektedir.`,
-            suggestion: 'Ekran çıktısı ve çıkış için `int 21h` kullanın.',
+            message: `DOS için \`int 21h\` / \`int 20h\` ve BIOS ekranı için \`int 10h\` desteklenmektedir.`,
+            suggestion: 'Girdi/çıktı ve çıkış için `int 21h` kullanın.',
           });
         }
         break;
       }
     }
 
-    if (!this.halted) {
+    if (!this.halted && !this.waitingForInput) {
       this.ipIndex = nextIp;
       this.registers.IP = nextIp;
       if (this.ipIndex >= this.program.instructions.length) {
@@ -1144,7 +1668,7 @@ export class Emulator8086 {
   }
 
   public run(maxSteps = DEFAULT_MAX_STEPS): ExecutionState {
-    while (!this.halted) {
+    while (!this.halted && !this.waitingForInput) {
       if (this.stepCount >= maxSteps) {
         const currLine = this.program.instructions[this.ipIndex]?.line ?? this.lastExecutedLine ?? 1;
         this.failRuntime({

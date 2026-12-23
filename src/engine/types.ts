@@ -173,9 +173,12 @@ export type Operand =
       display: string;
     };
 
+export type RepPrefix = 'REP' | 'REPE' | 'REPNE';
+
 export interface Instruction {
   index: number;
   mnemonic: string;
+  repPrefix?: RepPrefix;
   operands: Operand[];
   line: number;
   macroDefLine?: number;
@@ -221,6 +224,7 @@ export interface FlagsState {
   SF: 0 | 1;
   OF: 0 | 1;
   PF?: 0 | 1;
+  DF?: 0 | 1;
 }
 
 export interface RegistersState {
@@ -246,6 +250,15 @@ export interface StackEntry {
   kind: 'call' | 'push';
 }
 
+export interface WaitingForInput {
+  kind: 'char' | 'string';
+  ah: number;
+  echo: boolean;
+  maxLen?: number;
+  bufferAddr?: number;
+  line: number;
+}
+
 export interface ExecutionState {
   registers: RegistersState;
   flags: FlagsState;
@@ -253,6 +266,7 @@ export interface ExecutionState {
   ports: Record<number, number>;
   stack: StackEntry[];
   output: string;
+  waitingForInput: WaitingForInput | null;
   stepCount: number;
   halted: boolean;
   exitCode: number | null;

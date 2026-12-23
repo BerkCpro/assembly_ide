@@ -99,6 +99,78 @@ printTwoDigits proc
 printTwoDigits endp
 end main`,
   },
+  {
+    label: 'Karakter Al (01h)',
+    code: `.model small
+.stack 100h
+.data
+    ask db 'Bir harf gir: $'
+    outMsg db 13, 10, 'Girdigin harf: $'
+.code
+main proc
+    mov ax, @data
+    mov ds, ax
+
+    mov dx, offset ask
+    mov ah, 09h
+    int 21h
+
+    mov ah, 01h         ; Klavyeden 1 karakter al -> AL
+    int 21h
+    mov bl, al          ; AL'yi yedekle
+
+    mov dx, offset outMsg
+    mov ah, 09h
+    int 21h
+
+    mov dl, bl
+    mov ah, 02h
+    int 21h
+
+    mov ah, 4ch
+    int 21h
+main endp
+end main`,
+  },
+  {
+    label: 'String Al (0Ah)',
+    code: `.model small
+.stack 100h
+.data
+    ask db 'Adini yaz: $'
+    greet db 'Merhaba, $'
+    buf db 20, ?, 20 dup(?)
+.code
+main proc
+    mov ax, @data
+    mov ds, ax
+
+    mov dx, offset ask
+    mov ah, 09h
+    int 21h
+
+    mov dx, offset buf
+    mov ah, 0ah         ; Satir oku: [buf+1]=uzunluk, [buf+2..]=metin
+    int 21h
+
+    ; Metnin sonuna '$' koy ki AH=09h ile yazdirabilelim
+    mov bl, buf + 1
+    mov bh, 0
+    mov byte ptr buf[bx + 2], '$'
+
+    mov dx, offset greet
+    mov ah, 09h
+    int 21h
+
+    mov dx, offset buf + 2
+    mov ah, 09h
+    int 21h
+
+    mov ah, 4ch
+    int 21h
+main endp
+end main`,
+  },
 ];
 
 interface SandboxViewProps {
