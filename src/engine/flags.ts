@@ -413,6 +413,7 @@ export function packFlags16(flags: FlagsState): number {
   if (flags.PF) word |= 1 << 2;
   if (flags.ZF) word |= 1 << 6;
   if (flags.SF) word |= 1 << 7;
+  if (flags.IF) word |= 1 << 9;
   if (flags.DF) word |= 1 << 10;
   if (flags.OF) word |= 1 << 11;
   return word;
@@ -424,6 +425,7 @@ export function unpackFlags16(word: number): FlagsState {
     PF: ((word >> 2) & 1) as 0 | 1,
     ZF: ((word >> 6) & 1) as 0 | 1,
     SF: ((word >> 7) & 1) as 0 | 1,
+    IF: ((word >> 9) & 1) as 0 | 1,
     DF: ((word >> 10) & 1) as 0 | 1,
     OF: ((word >> 11) & 1) as 0 | 1,
   };

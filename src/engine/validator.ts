@@ -58,8 +58,8 @@ export interface ExerciseValidationSpec {
   expectedMemory?: MemoryAssertion[];
   /** Expected final register values (useful for Module 0–1 mini missions) */
   expectedRegisters?: RegisterAssertion[];
-  /** Expected final CPU flags (useful for Module 5 & 6 flag tasks) */
-  expectedFlags?: Partial<Record<'CF' | 'ZF' | 'SF' | 'OF' | 'PF', 0 | 1>>;
+  /** Expected final CPU flags (useful for Module 5, 6 & Interrupt CLI/STI tasks) */
+  expectedFlags?: Partial<Record<'CF' | 'ZF' | 'SF' | 'OF' | 'PF' | 'IF', 0 | 1>>;
   /** Expected final virtual I/O port values (useful for Module 12 IN/OUT tasks) */
   expectedPorts?: PortAssertion[];
   /** Required .data symbol declarations (useful for Module 4 data-only tasks) */
@@ -345,7 +345,7 @@ export function validateExercise(
   // Expected flags check
   if (spec.expectedFlags) {
     for (const [flagKey, expectedVal] of Object.entries(spec.expectedFlags)) {
-      const k = flagKey as 'CF' | 'ZF' | 'SF' | 'OF' | 'PF';
+      const k = flagKey as 'CF' | 'ZF' | 'SF' | 'OF' | 'PF' | 'IF';
       const actualVal = exec.flags[k] ?? 0;
       const ok = actualVal === expectedVal;
       checks.push({

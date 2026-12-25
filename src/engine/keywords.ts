@@ -96,6 +96,8 @@ export const INSTRUCTIONS: ReadonlySet<string> = new Set([
   'CMC',
   'CLD',
   'STD',
+  'CLI',
+  'STI',
   // String operations
   'MOVSB',
   'MOVSW',
@@ -152,7 +154,9 @@ export const INSTRUCTIONS: ReadonlySet<string> = new Set([
   // Procedures & interrupts
   'CALL',
   'RET',
+  'IRET',
   'INT',
+  'INTO',
   'HLT',
   'NOP',
 ]);

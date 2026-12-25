@@ -16,6 +16,7 @@ function operandSizeOf(op: Operand): OperandSize | undefined {
   if (op.kind === 'register') return op.size;
   if (op.kind === 'memory') return op.size;
   if (op.kind === 'dataSeg') return 16;
+  if (op.kind === 'immediate' && op.isOffset) return 16;
   return undefined;
 }
 
@@ -36,6 +37,10 @@ function getExpectedArity(mnemonic: string): { min: number; max: number } {
     case 'CMC':
     case 'CLD':
     case 'STD':
+    case 'CLI':
+    case 'STI':
+    case 'IRET':
+    case 'INTO':
     case 'PUSHF':
     case 'POPF':
     case 'LAHF':
@@ -346,6 +351,33 @@ export function assemble(source: string): CompiledProgram {
         });
         continue;
       }
+      if (dst.kind === 'register' && dst.reg === 'CS') {
+        diagnostics.push({
+          code: 'INVALID_OPERAND',
+          severity: 'error',
+          line: pInst.line,
+          title: 'CS (Code Segment) registerına MOV ile yazılamaz',
+          message: `8086'da \`mov cs, ...\` geçersizdir; CS yalnızca JMP/CALL FAR, INT veya IRET ile değişir.`,
+          suggestion: 'Kod akışını değiştirmek için JMP, CALL veya IRET kullanın.',
+        });
+        continue;
+      }
+      if (
+        dst.kind === 'register' &&
+        isSegmentRegister(dst.reg) &&
+        src.kind === 'register' &&
+        isSegmentRegister(src.reg)
+      ) {
+        diagnostics.push({
+          code: 'INVALID_OPERAND',
+          severity: 'error',
+          line: pInst.line,
+          title: 'Segment registerından segment registerına doğrudan MOV yapılamaz',
+          message: `8086'da \`mov ${dst.reg.toLowerCase()}, ${src.reg.toLowerCase()}\` yasaktır.`,
+          suggestion: `Önce AX üzerinden aktarın:\nmov ax, ${src.reg.toLowerCase()}\nmov ${dst.reg.toLowerCase()}, ax`,
+        });
+        continue;
+      }
       if (
         dst.kind === 'register' &&
         isSegmentRegister(dst.reg) &&
@@ -365,9 +397,24 @@ export function assemble(source: string): CompiledProgram {
       if (dst.kind === 'register' && dst.reg === 'DS') {
         hasDataSetup = true;
       }
-      // Check size mismatch
+      // Check size mismatch (with targeted message for 16-bit OFFSET into 8-bit register)
       const dstSize = operandSizeOf(dst);
       const srcSize = operandSizeOf(src);
+      if (src.kind === 'immediate' && src.isOffset && dstSize === 8) {
+        const regName = dst.kind === 'register' ? dst.reg : '8-bit hedef';
+        diagnostics.push({
+          code: 'SIZE_MISMATCH',
+          severity: 'error',
+          line: pInst.line,
+          title: 'OFFSET adresi 8-bit registera yüklenemez (16-bit gerekir!)',
+          message: `\`offset ${src.symbolName ?? 'var'}\` ifadesi 16-bit (word) bellek adresidir; 8-bit ${regName} içine sığmaz.`,
+          suggestion:
+            dst.kind === 'register' && (dst.reg === 'DL' || dst.reg === 'DH')
+              ? `INT 21h (09h) için 16-bit DX kullanın: \`mov dx, offset ${src.symbolName ?? 'msg'}\``
+              : `16-bit bir register (DX, SI, DI, BX veya AX) kullanın: \`mov dx, offset ${src.symbolName ?? 'var'}\``,
+        });
+        continue;
+      }
       if (dstSize && srcSize && dstSize !== srcSize) {
         diagnostics.push({
           code: 'SIZE_MISMATCH',
@@ -377,6 +424,38 @@ export function assemble(source: string): CompiledProgram {
           message: `MOV komutunda hedef ${formatOperandSizeTr(dstSize)}, ancak kaynak ${formatOperandSizeTr(srcSize)}.`,
           suggestion:
             'Her iki tarafın boyutunu eşitleyin (örneğin 8-bit için AL/BL ve db; 16-bit için AX/BX ve dw kullanın).',
+        });
+        continue;
+      }
+      if (
+        src.kind === 'immediate' &&
+        !src.isOffset &&
+        dstSize === 8 &&
+        (src.value < -128 || src.value > 255)
+      ) {
+        diagnostics.push({
+          code: 'SIZE_MISMATCH',
+          severity: 'error',
+          line: pInst.line,
+          title: `8-bit hedefe sığmayan sabit değer: ${src.value}`,
+          message: `8-bit register/byte en fazla -128..255 arası değer alabilir; ${src.value} sığmaz.`,
+          suggestion: '16-bit bir register (AX, BX, CX, DX) kullanın veya değeri 8-bit aralığına indirin.',
+        });
+        continue;
+      }
+      if (
+        src.kind === 'immediate' &&
+        !src.isOffset &&
+        dstSize === 16 &&
+        (src.value < -32768 || src.value > 65535)
+      ) {
+        diagnostics.push({
+          code: 'SIZE_MISMATCH',
+          severity: 'error',
+          line: pInst.line,
+          title: `16-bit hedefe sığmayan sabit değer: ${src.value}`,
+          message: `16-bit register/word en fazla -32768..65535 arası değer alabilir; ${src.value} sığmaz.`,
+          suggestion: 'Değerin 16-bit (0000h–FFFFh) aralığında olduğundan emin olun.',
         });
         continue;
       }
@@ -404,13 +483,18 @@ export function assemble(source: string): CompiledProgram {
       }
     } else if (mn === 'LEA') {
       const [dst, src] = resolvedOps;
-      if (dst.kind !== 'register' || dst.size !== 16 || src.kind !== 'memory') {
+      if (
+        dst.kind !== 'register' ||
+        dst.size !== 16 ||
+        isSegmentRegister(dst.reg) ||
+        src.kind !== 'memory'
+      ) {
         diagnostics.push({
           code: 'INVALID_OPERAND',
           severity: 'error',
           line: pInst.line,
           title: 'Geçersiz LEA kullanımı',
-          message: `LEA komutu ilk operand olarak 16-bit register, ikinci operand olarak bellek/değişken bekler.`,
+          message: `LEA komutu ilk operand olarak 16-bit genel amaçlı register (DX, SI, DI, BX, AX; segment register OLMAZ), ikinci operand olarak bellek/değişken bekler.`,
           suggestion: 'Örneğin: lea dx, msg veya lea si, numbers',
         });
         continue;
@@ -431,14 +515,39 @@ export function assemble(source: string): CompiledProgram {
       mn === 'XCHG'
     ) {
       const [dst, src] = resolvedOps;
-      if (dst.kind === 'immediate' && mn !== 'CMP' && mn !== 'TEST') {
+      if (dst.kind === 'immediate' || dst.kind === 'dataSeg') {
         diagnostics.push({
           code: 'INVALID_OPERAND',
           severity: 'error',
           line: pInst.line,
-          title: `${mn} komutunda sabit sayı hedef olamaz`,
-          message: `${mn} komutunun ilk operandı register veya bellek olmalıdır.`,
-          suggestion: 'İlk operand olarak bir register (AL, AX vb.) veya değişken yazın.',
+          title: `${mn} komutunda ilk operand sabit sayı olamaz`,
+          message: `8086'da ${mn} komutunun ilk operandı mutlaka register veya bellek olmalıdır (ör. \`cmp 5, al\` geçersizdir!).`,
+          suggestion: 'İlk operand olarak bir register (AL, AX vb.) veya değişken yazın (ör. `cmp al, 5`).',
+        });
+        continue;
+      }
+      if (mn === 'XCHG' && (src.kind === 'immediate' || src.kind === 'dataSeg')) {
+        diagnostics.push({
+          code: 'INVALID_OPERAND',
+          severity: 'error',
+          line: pInst.line,
+          title: 'XCHG sabit sayı ile kullanılamaz',
+          message: `8086'da XCHG yalnızca iki register veya bir register ile bellek arasında takas yapar.`,
+          suggestion: 'Sabit sayıyı önce bir registera alıp sonra takas edin (ör. `xchg al, bl`).',
+        });
+        continue;
+      }
+      if (
+        (dst.kind === 'register' && isSegmentRegister(dst.reg)) ||
+        (src.kind === 'register' && isSegmentRegister(src.reg))
+      ) {
+        diagnostics.push({
+          code: 'INVALID_OPERAND',
+          severity: 'error',
+          line: pInst.line,
+          title: `${mn} segment registerı ile kullanılamaz`,
+          message: `8086'da ${mn} komutu DS, ES, SS veya CS üzerinde doğrudan çalışmaz.`,
+          suggestion: 'Önce genel amaçlı bir 16-bit registera (AX, BX vb.) taşıyıp işlem yapın.',
         });
         continue;
       }
@@ -466,6 +575,22 @@ export function assemble(source: string): CompiledProgram {
         });
         continue;
       }
+      if (
+        src.kind === 'immediate' &&
+        !src.isOffset &&
+        dstSize === 8 &&
+        (src.value < -128 || src.value > 255)
+      ) {
+        diagnostics.push({
+          code: 'SIZE_MISMATCH',
+          severity: 'error',
+          line: pInst.line,
+          title: `8-bit ${mn} işlemine sığmayan sabit değer: ${src.value}`,
+          message: `8-bit operand ile sabit değer -128..255 aralığında olmalıdır (${src.value} taşar).`,
+          suggestion: '16-bit register kullanın veya değeri 8-bit aralığına indirin.',
+        });
+        continue;
+      }
       if (dst.kind === 'memory' && !dst.size && src.kind === 'immediate') {
         diagnostics.push({
           code: 'SIZE_MISMATCH',
@@ -488,13 +613,16 @@ export function assemble(source: string): CompiledProgram {
       mn === 'RCR'
     ) {
       const [dst, count] = resolvedOps;
-      if (dst.kind !== 'register' && dst.kind !== 'memory') {
+      if (
+        (dst.kind !== 'register' && dst.kind !== 'memory') ||
+        (dst.kind === 'register' && isSegmentRegister(dst.reg))
+      ) {
         diagnostics.push({
           code: 'INVALID_OPERAND',
           severity: 'error',
           line: pInst.line,
           title: `${mn} hedefi geçersiz`,
-          message: `${mn} komutunun ilk operandı bir register veya bellek olmalıdır.`,
+          message: `${mn} komutunun ilk operandı genel amaçlı bir register veya bellek olmalıdır (segment register olamaz).`,
           suggestion: 'Örneğin: shr al, 1',
         });
         continue;
@@ -515,14 +643,17 @@ export function assemble(source: string): CompiledProgram {
       }
     } else if (mn === 'MUL' || mn === 'IMUL' || mn === 'DIV' || mn === 'IDIV') {
       const [op] = resolvedOps;
-      if (op.kind === 'immediate') {
+      if (op.kind === 'immediate' || (op.kind === 'register' && isSegmentRegister(op.reg))) {
         diagnostics.push({
           code: 'INVALID_OPERAND',
           severity: 'error',
           line: pInst.line,
-          title: `${mn} doğrudan sabit sayı alamaz`,
-          message: `8086 mimarisinde \`${mn} ${op.value}\` geçersizdir; çarpan/bölen bir register veya değişken olmalıdır.`,
-          suggestion: `Sayıyı önce BL veya BX'e yükleyin:\nmov bl, ${op.value}\n${mn.toLowerCase()} bl`,
+          title:
+            op.kind === 'immediate'
+              ? `${mn} doğrudan sabit sayı alamaz`
+              : `${mn} segment registerı alamaz`,
+          message: `8086 mimarisinde ${mn} yalnızca genel amaçlı register (BL, BX vb.) veya değişken üzerinde çalışır.`,
+          suggestion: 'Örneğin: `mov bl, 10` ardından `div bl`.',
         });
         continue;
       }
@@ -575,6 +706,31 @@ export function assemble(source: string): CompiledProgram {
       }
     } else if (mn === 'PUSH' || mn === 'POP') {
       const [op] = resolvedOps;
+      if (op.kind === 'immediate' || op.kind === 'dataSeg') {
+        diagnostics.push({
+          code: 'INVALID_OPERAND',
+          severity: 'error',
+          line: pInst.line,
+          title: `8086'da ${mn} doğrudan sabit sayı alamaz`,
+          message: `Gerçek 8086 işlemcisinde \`${mn}\` yalnızca 16-bit register veya 16-bit bellek operandı kabul eder.`,
+          suggestion:
+            mn === 'PUSH'
+              ? 'Sabit değeri önce AX\'e alıp itin: `mov ax, 5` / `push ax`.'
+              : 'POP hedefi 16-bit bir register olmalıdır (ör. `pop ax`).',
+        });
+        continue;
+      }
+      if (mn === 'POP' && op.kind === 'register' && op.reg === 'CS') {
+        diagnostics.push({
+          code: 'INVALID_OPERAND',
+          severity: 'error',
+          line: pInst.line,
+          title: 'POP CS 8086\'da geçersizdir',
+          message: `CS registerına POP ile doğrudan yükleme yapılamaz.`,
+          suggestion: 'Prosedür/kesme dönüşü için RET veya IRET kullanın.',
+        });
+        continue;
+      }
       const sz = operandSizeOf(op);
       if (sz === 8) {
         diagnostics.push({
@@ -589,13 +745,16 @@ export function assemble(source: string): CompiledProgram {
       }
     } else if (mn === 'INC' || mn === 'DEC' || mn === 'NEG' || mn === 'NOT') {
       const [op] = resolvedOps;
-      if (op.kind !== 'register' && op.kind !== 'memory') {
+      if (
+        (op.kind !== 'register' && op.kind !== 'memory') ||
+        (op.kind === 'register' && isSegmentRegister(op.reg))
+      ) {
         diagnostics.push({
           code: 'INVALID_OPERAND',
           severity: 'error',
           line: pInst.line,
           title: `Geçersiz ${mn} operandı`,
-          message: `${mn} komutu yalnızca register veya bellek üzerinde çalışır.`,
+          message: `${mn} komutu yalnızca genel amaçlı register veya bellek üzerinde çalışır (segment register olamaz).`,
           suggestion: `Örneğin: ${mn.toLowerCase()} al veya ${mn.toLowerCase()} byte ptr [si]`,
         });
         continue;
@@ -699,7 +858,7 @@ export function assemble(source: string): CompiledProgram {
     let prevAh: number | null = null;
     for (let k = proc.startIndex; k < proc.endIndex && k < instructions.length; k++) {
       const inst = instructions[k];
-      if (inst.mnemonic === 'RET') hasRet = true;
+      if (inst.mnemonic === 'RET' || inst.mnemonic === 'IRET') hasRet = true;
       if (
         inst.mnemonic === 'MOV' &&
         inst.operands[0]?.kind === 'register' &&

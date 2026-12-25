@@ -266,6 +266,27 @@ function parseDataItems(
     // Signed or unsigned number
     const numParsed = parseSignedNumberAt(tokens, i);
     if (numParsed) {
+      if (elementSize === 1 && (numParsed.value < -128 || numParsed.value > 255)) {
+        diagnostics.push({
+          code: 'SIZE_MISMATCH',
+          severity: 'error',
+          line: lineNum,
+          col: tok.col,
+          title: `DB (8-bit) sınırı aşıldı: ${numParsed.value}`,
+          message: `8-bit DB yalnızca -128..255 arası değer tutabilir (${numParsed.value} tek byte'a sığmaz!).`,
+          suggestion: 'Daha büyük sayılar için `dw` (16-bit: -32768..65535) kullanın.',
+        });
+      } else if (elementSize === 2 && (numParsed.value < -32768 || numParsed.value > 65535)) {
+        diagnostics.push({
+          code: 'SIZE_MISMATCH',
+          severity: 'error',
+          line: lineNum,
+          col: tok.col,
+          title: `DW (16-bit) sınırı aşıldı: ${numParsed.value}`,
+          message: `16-bit DW yalnızca -32768..65535 arası değer tutabilir (${numParsed.value} bir word'e sığmaz!).`,
+          suggestion: '32-bit değerler için `dd` kullanın veya değeri 16-bit aralığında tutun.',
+        });
+      }
       pushDataItemValue(bytes, numParsed.value, elementSize);
       count++;
       i = numParsed.nextIndex;

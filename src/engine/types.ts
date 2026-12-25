@@ -225,6 +225,7 @@ export interface FlagsState {
   OF: 0 | 1;
   PF?: 0 | 1;
   DF?: 0 | 1;
+  IF?: 0 | 1;
 }
 
 export interface RegistersState {

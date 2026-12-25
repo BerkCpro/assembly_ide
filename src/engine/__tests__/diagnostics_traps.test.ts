@@ -22,6 +22,31 @@ end main
     expect(err!.message).toContain('8-bit');
   });
 
+  it('Trap 1b: catches 16-bit OFFSET loaded into 8-bit register (MOV DL, OFFSET msg)', () => {
+    const res = assemble(`
+.model small
+.stack 100h
+.data
+    msg db 'Hi$'
+.code
+main proc
+    mov ax, @data
+    mov ds, ax
+    mov dl, offset msg
+    mov ah, 09h
+    int 21h
+    mov ah, 4ch
+    int 21h
+main endp
+end main
+`);
+    expect(res.ok).toBe(false);
+    const err = res.diagnostics.find((d) => d.code === 'SIZE_MISMATCH');
+    expect(err).toBeDefined();
+    expect(err!.message).toContain('16-bit');
+    expect(err!.suggestion).toContain('mov dx, offset msg');
+  });
+
   it('Trap 2: catches missing RET at the end of a procedure', () => {
     const res = assemble(`
 .model small
@@ -138,5 +163,20 @@ end main
     expect(state.error).not.toBeNull();
     expect(state.error!.code).toBe('INFINITE_LOOP');
     expect(state.stepCount).toBe(10_000);
+  });
+
+  it('Real 8086 strictness: catches illegal MOV CS, MOV DS ES, CMP imm reg, XCHG imm, POP CS, PUSH imm, 8-bit overflow & DB overflow', () => {
+    expect(assemble('mov cs, ax').ok).toBe(false);
+    expect(assemble('mov ds, es').ok).toBe(false);
+    expect(assemble('cmp 5, al').ok).toBe(false);
+    expect(assemble('test 1, al').ok).toBe(false);
+    expect(assemble('xchg al, 5').ok).toBe(false);
+    expect(assemble('xchg ds, ax').ok).toBe(false);
+    expect(assemble('add ds, 1').ok).toBe(false);
+    expect(assemble('inc ds').ok).toBe(false);
+    expect(assemble('pop cs').ok).toBe(false);
+    expect(assemble('push 5').ok).toBe(false);
+    expect(assemble('mov al, 300').ok).toBe(false);
+    expect(assemble('.data\n  big db 343\n.code\n  nop').ok).toBe(false);
   });
 });

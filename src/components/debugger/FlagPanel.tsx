@@ -12,6 +12,7 @@ const FLAG_META: Array<{ key: keyof FlagsState; hint: string }> = [
   { key: 'SF', hint: 'Sign — İşaret biti (1 = negatif)' },
   { key: 'OF', hint: 'Overflow — İşaretli taşma' },
   { key: 'PF', hint: 'Parity — Alt byte 1 bitleri çiftse 1' },
+  { key: 'IF', hint: 'Interrupt — 1=Açık (STI), 0=Kapalı (CLI)' },
 ];
 
 export function FlagPanel({ flags, changedFlags, lastFlagReason }: FlagPanelProps) {

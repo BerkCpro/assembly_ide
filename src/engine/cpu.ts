@@ -36,6 +36,8 @@ const CODE_SEG_VALUE = 0x0800;
 const STACK_SEG_VALUE = 0x0900;
 
 export const DEFAULT_VIRTUAL_PORTS: Readonly<Record<number, number>> = {
+  0x20: 0x00, // 8259 PIC Master Command (EOI: 20h)
+  0x21: 0x00, // 8259 PIC Master IMR (Interrupt Mask Register)
   0x60: 0x1c, // Simulated keyboard scan code (Enter)
   0x64: 0x01, // Simulated keyboard status
   0x70: 0x05, // Simulated CMOS register
@@ -112,7 +114,7 @@ export class Emulator8086 {
       CS: CODE_SEG_VALUE,
       IP: this.program.entryIndex,
     };
-    this.flags = { CF: 0, ZF: 0, SF: 0, OF: 0, PF: 0, DF: 0 };
+    this.flags = { CF: 0, ZF: 0, SF: 0, OF: 0, PF: 0, DF: 0, IF: 1 };
     this.memory = new Uint8Array(this.program.dataBytes);
     this.ports = { ...DEFAULT_VIRTUAL_PORTS };
     this.stack = [];
@@ -497,12 +499,13 @@ export class Emulator8086 {
   }
 
   private applyFlags(next: FlagsState, reason: string, changedFlags: (keyof FlagsState)[]): void {
-    (['CF', 'ZF', 'SF', 'OF'] as (keyof FlagsState)[]).forEach((k) => {
-      if (this.flags[k] !== next[k]) {
+    const merged: FlagsState = { ...this.flags, ...next };
+    (['CF', 'ZF', 'SF', 'OF', 'PF', 'IF'] as (keyof FlagsState)[]).forEach((k) => {
+      if (this.flags[k] !== merged[k]) {
         changedFlags.push(k);
       }
     });
-    this.flags = { ...next };
+    this.flags = merged;
     this.lastFlagReason = reason;
   }
 
@@ -776,6 +779,30 @@ export class Emulator8086 {
       case 'STD':
         this.flags = { ...this.flags, DF: 1 };
         this.lastFlagReason = 'STD -> Direction Flag=1 (String komutları geri gider)';
+        break;
+
+      case 'CLI':
+        this.applyFlags(
+          { ...this.flags, IF: 0 },
+          'CLI -> Interrupt Flag=0 (Maskelenebilir donanım kesmeleri kapatıldı)',
+          changedFlags,
+        );
+        break;
+
+      case 'STI':
+        this.applyFlags(
+          { ...this.flags, IF: 1 },
+          'STI -> Interrupt Flag=1 (Maskelenebilir donanım kesmeleri açıldı)',
+          changedFlags,
+        );
+        break;
+
+      case 'INTO':
+        if (this.flags.OF === 1) {
+          this.lastFlagReason = 'INTO -> OF=1 olduğu için Type 4 (Overflow) kesmesi tetiklendi!';
+        } else {
+          this.lastFlagReason = 'INTO -> OF=0 olduğu için kesme oluşmadı (devam edildi)';
+        }
         break;
 
       case 'LAHF': {
@@ -1623,6 +1650,45 @@ export class Emulator8086 {
         const extraPop = ops[0]?.kind === 'immediate' ? ops[0].value & 0xffff : 0;
         this.setReg('SP', (this.registers.SP + 2 + extraPop) & 0xffff, changedRegs);
         nextIp = retEntry.value;
+        break;
+      }
+
+      case 'IRET': {
+        if (this.stack.length === 0) {
+          // Graceful halt when ISR is stepped standalone in an isolated snippet
+          this.applyFlags(
+            { ...this.flags, IF: 1 },
+            'IRET -> ISR sonlandı (IF=1 geri yüklendi)',
+            changedFlags,
+          );
+          this.halted = true;
+          this.exitCode = 0;
+          break;
+        }
+        if (this.stack.length >= 3 && this.stack[this.stack.length - 1].kind === 'call') {
+          // Full interrupt frame: IP, CS, FLAGS
+          const ipEntry = this.stack.pop()!;
+          const csEntry = this.stack.pop()!;
+          const flagsEntry = this.stack.pop()!;
+          this.setReg('SP', (this.registers.SP + 6) & 0xffff, changedRegs);
+          this.setReg('CS', csEntry.value & 0xffff, changedRegs);
+          this.applyFlags(
+            unpackFlags16(flagsEntry.value),
+            'IRET -> POP IP, POP CS, POP FLAGS ile ana programa dönüldü',
+            changedFlags,
+          );
+          nextIp = ipEntry.value;
+        } else {
+          // Simulated CALL to ISR proc: pop return IP and restore IF=1
+          const retEntry = this.stack.pop()!;
+          this.setReg('SP', (this.registers.SP + 2) & 0xffff, changedRegs);
+          this.applyFlags(
+            { ...this.flags, IF: 1 },
+            'IRET -> ISR dönüşü yapıldı (IP çekildi, IF=1)',
+            changedFlags,
+          );
+          nextIp = retEntry.value;
+        }
         break;
       }
 
